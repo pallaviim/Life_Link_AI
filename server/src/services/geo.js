@@ -1,0 +1,6 @@
+export const DEMO_CITY_CENTERS={Bengaluru:[12.9716,77.5946],Mysuru:[12.2958,76.6394],Mangaluru:[12.9141,74.8560],Hubballi:[15.3647,75.1240],Shivamogga:[13.9299,75.5681]};
+export const GEO_RADIUS_OPTIONS_KM=(process.env.GEO_RADIUS_OPTIONS_KM||'5,10,25,50').split(',').map(Number).filter(n=>Number.isFinite(n)&&n>0&&n<=100);
+export const isValidPoint=(lat,lng)=>Number.isFinite(Number(lat))&&Number.isFinite(Number(lng))&&Number(lat)>=-90&&Number(lat)<=90&&Number(lng)>=-180&&Number(lng)<=180;
+export function demoPoint(city,index=0){const [lat,lng]=DEMO_CITY_CENTERS[city]||DEMO_CITY_CENTERS.Bengaluru;const row=(index%5)-2,col=(index%7)-3;return {type:'Point',coordinates:[Number((lng+col*.006).toFixed(6)),Number((lat+row*.005).toFixed(6))],source:'demo',approximate:true}}
+export function haversineKm(a,b){const [lng1,lat1]=a,[lng2,lat2]=b;const rad=n=>n*Math.PI/180;const dLat=rad(lat2-lat1),dLng=rad(lng2-lng1);const h=Math.sin(dLat/2)**2+Math.cos(rad(lat1))*Math.cos(rad(lat2))*Math.sin(dLng/2)**2;return 6371*2*Math.atan2(Math.sqrt(h),Math.sqrt(1-h))}
+export function publicApproximation([lng,lat],salt=''){let h=0;for(const c of String(salt))h=(h*31+c.charCodeAt(0))>>>0;const dx=((h%5)-2)*.0014,dy=(((h/5|0)%5)-2)*.0014;return [Number((lng+dx).toFixed(4)),Number((lat+dy).toFixed(4))]}
