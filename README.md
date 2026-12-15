@@ -18,7 +18,7 @@ Open [http://localhost:5173](http://localhost:5173). Vite forwards `/api` to the
 
 ## Demo accounts
 
-Select the matching role on the sign-in screen. Use `demo1234` as the password (demo identities are pre-authorized by email).
+Sign in with one of the emails below and the password `demo1234` (configurable with `DEMO_PASSWORD` in `server/.env`). The account decides the role; unknown emails and wrong passwords are refused.
 
 | Role | Email |
 |---|---|
@@ -28,7 +28,7 @@ Select the matching role on the sign-in screen. Use `demo1234` as the password (
 | Blood bank | `bank1@lifelink.demo` through `bank5@lifelink.demo` |
 | Admin | `admin@lifelink.demo` |
 
-The demo password is for local demonstration only; demo-only identities do not have a reusable password hash.
+The demo password is for local demonstration only and only works while `DEMO_MODE=true`. Registered accounts use bcrypt-hashed passwords (minimum 8 characters).
 
 ## Emergency escalation and notifications
 
@@ -45,6 +45,10 @@ Donor acceptance pauses escalation at the configured coordination target. It is 
 3. Sign in as a compatible donor account, open **Emergency requests**, and accept or decline the request.
 4. Return to the patient to review the updated status. A hospital or admin may mark it fulfilled.
 5. Sign in as a blood bank to add inventory; review sample analytics as admin, hospital, or blood bank.
+
+## LifeBot (Groq)
+
+LifeBot uses the Groq chat API when `GROQ_API_KEY` is set in `server/.env`; the model is `GROQ_MODEL` (default `openai/gpt-oss-120b`). Replies are limited to platform help and general donation information, with medical-safety rules in the system prompt. If the key is missing or Groq fails, LifeBot falls back to built-in answers and the chat header shows "Basic answers".
 
 ## Configuration and architecture
 
@@ -65,6 +69,6 @@ Run geo/matching unit checks with `npm --prefix server test`. The current tests 
 
 ## Safety and demo limits
 
-LifeLink presents donor results as potential contact leads, not as medically eligible donors or guaranteed compatible blood. The current ABO/Rh red-cell reference is a preliminary screen only; actual transfusion decisions require blood-bank testing, antibody screening and crossmatching by qualified professionals. Self-reported data and a 90-day app cooldown are not medical clearance. The demo uses synthetic names and records. Demo coordinates and inventory are illustrative; shortage heatmap deliberately shows insufficient data. OSM tiles and geocoding require internet access. Email verification, password reset delivery, FCM, OCR, LLM integration, trained forecasting, and production audit/report administration remain incomplete.
+LifeLink presents donor results as potential contact leads, not as medically eligible donors or guaranteed compatible blood. The current ABO/Rh red-cell reference is a preliminary screen only; actual transfusion decisions require blood-bank testing, antibody screening and crossmatching by qualified professionals. Self-reported data and a 90-day app cooldown are not medical clearance. The demo uses synthetic names and records. Demo coordinates and inventory are illustrative; shortage heatmap deliberately shows insufficient data. OSM tiles and geocoding require internet access. Email verification, password reset, FCM push registration in the browser, OCR and trained (ML) forecasting remain incomplete; analytics forecasts are a 90-day moving-average baseline over recorded requests.
 
 Do not use this demo for real patient care or store real medical documents or data in it.

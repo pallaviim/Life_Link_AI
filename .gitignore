@@ -5,3 +5,5 @@ client/dist
 server/data/*.json
 .env
 __pycache__
+e2e/screenshots
+*.log
