@@ -1,9 +1,33 @@
-node_modules
-client/node_modules
-server/node_modules
-client/dist
-server/data/*.json
+
+# Dependencies
+node_modules/
+client/node_modules/
+server/node_modules/
+
+# Build output
+client/dist/
+output/
+tmp/
+
+# Environment files and secrets
 .env
-__pycache__
-e2e/screenshots
+.env.*
+!.env.example
+
+# Python environments and cache
+**/.venv/
+**/venv/
+__pycache__/
+**/__pycache__/
+*.pyc
+
+# Logs
 *.log
+
+# Local data and private documents
+server/data/*.json
+server/private-documents/
+server/.phase2-agent-test/
+
+# E2E screenshots
+e2e/screenshots/

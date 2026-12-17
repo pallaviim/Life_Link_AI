@@ -1,64 +1,273 @@
-# LifeLink requirements audit
+# LifeLink project audit and implementation plan
 
-Status reflects code present in this repository on 2026-12-15. “Partial” means a UI/demo stub exists but is not an end-to-end production feature.
+Audit date: 2026-12-16. Scope: active Git project at `lifelink-main/lifelink-main`, compared with the adjacent `lifelink-backup-2026-12-15` folder. No source changes were made before this audit. The working tree already contained user changes before this audit began; those changes are preserved.
 
-## Platform and access
+## Executive assessment
 
-| Requirement | Status | Evidence / gap |
+LifeLink is an existing React/Vite + Express/Mongoose application with donor/request workflows, map discovery, staged escalation, five specialized agent modules, monitoring pages, encrypted document uploads, and a separate FastAPI forecasting service. This is not a blank or wholly nonfunctional project. Important end-to-end capability depends on local MongoDB, external services, environment configuration, and role-specific workflows.
+
+The current agent integration is narrower than the requested architecture: `server/src/agents/orchestrator.js` registers five agents and supplies per-agent tool allowlists, but there is no centralized natural-language intent router, tool schemas are descriptive only, and input validation is mostly inside individual agents. Agents receive closures wired in `server/src/index.js`; there is no separately named, schema-validating tool registry/action executor. The user-facing `/api/chat` always delegates to LifeBot. The other specialized workflows are reached through existing explicit application/API workflows, not natural-language delegation.
+
+The existing `REQUIREMENTS_AUDIT.md` and README contain some claims that exceed what has been verified in this audit (notably complete router/tool execution claims). They will be corrected as implementation proceeds. `server/.env` contains five non-comment lines that do not parse as KEY=VALUE assignments. Their content was not displayed. No credentials were printed or copied.
+
+## Inventory and existing functionality
+
+- **Frontend:** React 18, Vite, React Router, Axios, React-Leaflet/Leaflet, Recharts, Socket.IO client. Main application UI is concentrated in `client/src/main.jsx` and `client/src/style.css`; separate `GeoMap` and `DiscoveryMap` components exist.
+- **Backend:** Express API, Mongoose models, JWT authentication, bcryptjs password hashing, rate limiting, Socket.IO, JSON demo fallback and a local demo-state persistence file (ignored by Git). `server/src/index.js` contains most routing, store, auth and integration wiring in a very large, densely formatted module.
+- **Existing business flows:** account registration/login, patient blood requests, verifier approval, donor accept/reject, fulfilment/donation records, inventory, camps, notifications, audit records, admin controls, report/analytics pages, discovery search and maps.
+- **Maps/geolocation:** Leaflet/OSM rendering and attribution are present. Server code includes coordinate validation, distance calculation, Nominatim rate limiting/cache, geospatial search, radius configuration and donor marker offset. Real map/geocoder availability depends on network and service policies; demo points are synthetic and labelled. Nominatim User-Agent needs a real contact before deployment.
+- **Emergency escalation:** existing service persists stage timing/history and notifies donors/institutions. MongoDB is needed for durable cross-restart scheduling. Demo mode runs from local state and is not a multi-instance coordination guarantee.
+- **Agents:** five separate agent modules and tests are present: donor matching, emergency coordination, demand prediction, LifeBot and document intelligence. The orchestrator has task allowlists, bounded timeout, limited retries and execution records. Donor matching calls the existing database/geospatial function and filters consent/availability/cooldown; it does not establish clinical eligibility. Emergency agent advances the existing verified-request escalation logic. LifeBot uses Groq if configured and has deterministic fallback/context tools. Document flow encrypts uploads and uses optional local Tesseract, pending human review. Prediction agent calls a separate Python service and avoids results when history is insufficient.
+- **Python service:** FastAPI/scikit-learn code and tests exist. It is separately installed/launched; its dependencies and live API were not verified in this audit yet.
+- **Tests:** Node test suites exist for geo, agents and orchestration. Browser E2E suite exists and requires MongoDB/browser. Its runner drops the `lifelink_e2e` database and removes/recreates `e2e/screenshots`; inspect target state and preserve data before running it. E2E's LifeBot check expects a configured Groq key.
+- **Build and dependencies:** root, server and client manifests/lockfiles exist. Client production build is defined. The project has installed root `node_modules`; server/client dependency installation state needs verification. No dependency removal is justified from the initial scan.
+
+## Incomplete or missing requirements
+
+1. No centralized natural-language intent router, structured intent response, or deterministic routing fallback across specialized agents.
+2. No JSON-schema-like tool argument validation at the registry/executor boundary. Orchestrator `inputSchema`/`outputSchema` currently serve as metadata; execution does not validate input against them before invoking an agent.
+3. No unified action executor with common auth/role/ownership checks, deduplication/idempotency policy, execution duration/status logging and structured failure results. Some backend functions enforce authorization at routes; safeguards are not uniformly applied at agent tool boundaries.
+4. Agent delegation from chat is absent: `/api/chat` invokes only `lifebot/answer-question`. Natural-language prediction, donor search, request status and document checks are not centrally routed.
+5. Agent monitoring has records and summaries but status labeling is partly configuration-based and static (for example document OCR status); it does not represent a live running state or perform external integration health checks. Error details are exposed in admin history and need review for sensitive content.
+6. Groq is called directly with `fetch`, not a dedicated SDK/client. The key remains server-side. Missing key/API failures fall back. The application has not yet proven live provider/model behavior. No upstream health verification has been performed.
+7. The audit makes no claim that OSM tiles, Nominatim, MongoDB, Groq, FCM, SMTP, Twilio, Tesseract or FastAPI are currently reachable/configured. The mapping frontend and code are present; live rendering/query behavior still requires runtime verification.
+8. The `server/.env` file has five malformed non-comment lines; `GROQ_MODEL`, demo password and other recognized settings are present by key name, but values are not disclosed. `.env.example` omits `API_RATE_LIMIT_PER_MIN` and `FCM_SERVICE_ACCOUNT_JSON` is present there but absent in the local file. Existing parsing/loading behavior must be corrected without copying secrets.
+9. `dotenv/config` loads `.env` relative to process working directory. Startup paths need verification so root/server invocation consistently selects `server/.env` without changing the caller's cwd or reading an unintended root file.
+10. Security review targets: permissive `cors()` and Socket.IO origin configuration; default JWT secret; demo accounts; global request body and rate-limit configuration; resource ownership in all routes; raw provider errors; upload parsing/storage/access; external actions and agent tools. Findings must be verified against actual middleware and routes before changes.
+11. Demo data and E2E cleanup carry data-loss risk. `server/data/demo-state.json` is intentionally used by the demo fallback and must be preserved. E2E runner deletes a named test database and screenshots, so it must be checked before execution.
+12. The adjacent backup folder is outside the active Git project. No deletion is necessary to produce the active project. Before any cleanup, compare its source/assets for unique features; preserve it until that comparison is complete. The active tree itself does not contain that backup directory.
+
+## Environment variable audit (initial code/reference comparison)
+
+| Variable | Initial classification | Notes |
 |---|---|---|
-| React/Vite frontend, Express REST API | Partial | Present; React is concentrated in `client/src/main.jsx`. |
-| MongoDB persistence and structured models | Partial | Users, requests, inventory, notifications and audits load/upsert through Mongoose; local JSON remains an explicit demo fallback. Some reads/aggregations still use the in-process cache. |
-| JWT, password hashing, role authorization | Partial | JWT and bcrypt exist; role checks are on selected mutations only, demo accounts bypass passwords, authorization scope is too broad in places. |
-| Registration, profile, consent, availability | Partial | Basic patient/donor registration and availability plus opt-in donor coordinates in Profile; password reset, email verification and full screening profile are absent. |
-| Audit logs and account lifecycle | Partial | Successful authenticated mutations create Mongo audit entries; audit browsing, suspension and account lifecycle workflows are incomplete. |
+| `PORT` | Required with default | Express listen port. |
+| `JWT_SECRET` | Required for non-demo; unsafe fallback present | Application currently has a built-in demo fallback; production startup should fail closed. |
+| `MONGODB_URI` | Required for durable production; optional in demo | Demo mode falls back to local JSON if Mongo is unavailable. |
+| `DEMO_MODE`, `DEMO_PASSWORD` | Feature-specific | Demo seed/login behavior; demo password must never be treated as production credential. |
+| `API_RATE_LIMIT_PER_MIN` | Optional | Referenced in API limiter; missing from `.env.example`. |
+| `CORS_ORIGINS` | Feature-specific | Comma-separated production frontend origins; demo mode allows localhost Vite origins. |
+| `GROQ_API_KEY`, `GROQ_MODEL` | Optional integration | Backend-only. Live key/model call not yet verified. |
+| `AGENT_TIMEOUT_MS` | Optional tuning | Orchestrator timeout. |
+| `GEO_RADIUS_OPTIONS_KM` | Optional tuning | Map/search radius choices. |
+| `LIFELINK_GEOCODER_USER_AGENT` | Required for responsible Nominatim production use | Safe placeholder currently needs replacement with genuine contact. |
+| `ESCALATION_RADII_KM`, `ESCALATION_INTERVALS_SECONDS`, `ESCALATION_POLL_MS`, `ESCALATION_LOCK_MS`, `ESCALATION_ACCEPTANCE_TARGET`, `ESCALATION_RETRY_SECONDS` | Optional tuning | Escalation worker settings. |
+| `BLOOD_PREDICTION_URL` | Optional integration | FastAPI service URL. |
+| `DOCUMENT_ENCRYPTION_KEY`, `TESSERACT_PATH`, `TESSERACT_LANG` | Feature-specific | Required to enable encrypted document processing/OCR; key must be backed up securely. |
+| `FCM_SERVICE_ACCOUNT_JSON` | Optional integration | Firebase service account JSON. |
+| `SMTP_HOST`, `SMTP_PORT`, `SMTP_SECURE`, `SMTP_USER`, `SMTP_PASSWORD`, `SMTP_FROM` | Optional integration | Email notifications. |
+| `TWILIO_ACCOUNT_SID`, `TWILIO_AUTH_TOKEN`, `TWILIO_FROM` | Optional integration | SMS notifications. |
 
-## Emergency coordination
+Classification is based on source references and current template, not proof of runtime configuration. The local `.env` was inspected only for key names and malformed-line count, never values.
 
-| Requirement | Status | Evidence / gap |
-|---|---|---|
-| Request submission, validation, verification, tracking | Partial | Create/verify/status flow persists to MongoDB; new requests can store a consented hospital point and verified searches are geospatial. Document review, duplicate checks and tighter ownership remain. |
-| Compatibility-based potential matching | Partial | A referenced ABO/Rh red-cell screen, opt-in/availability and preliminary cooldown are applied with Mongo geospatial search and distance ranking. No medical clearance is inferred; screening is not clinical eligibility. |
-| Donor accept/reject and privacy | Partial | Accept/reject works; contact channel is absent; response history and precise request ownership need hardening. |
-| Automatic escalation and duplicate-safe notifications | Missing | No scheduler, expanding radius, bank/hospital escalation or escalation history. |
-| Realtime and provider notifications | Partial | Socket.IO emits in-app events; no FCM/email integration or preference handling. |
+## Security and data-loss risks to address
 
-## Discovery and institutions
+- Fail closed when a production deployment has no strong JWT secret; prevent secrets in frontend bundles, API responses and logs.
+- Restrict cross-origin access to configured origins; verify Socket.IO follows the same policy.
+- Validate intent and tool inputs at server boundaries; enforce authenticated user identity, role and resource ownership for every action, independent of model output.
+- Ensure uploaded image bytes match declared MIME type and size; protect encrypted private files and ensure cleanup/error paths do not leave plaintext. OCR remains extraction only and human review is mandatory.
+- Sanitize provider and agent errors before persistence/display; preserve operational detail without secrets or personal/document content.
+- Prevent duplicate notifications and operations using durable idempotency/deduplication keys where retried.
+- Keep demo state and the E2E database/screenshots safe during test execution. Do not delete backups or data files without dependency and content review.
+- Treat any credentials embedded in the malformed local environment as compromised. Rotate them with their providers; this code audit cannot revoke them.
 
-| Requirement | Status | Evidence / gap |
-|---|---|---|
-| Leaflet/OpenStreetMap interactive map | Partial (Phase 2) | Leaflet + OSM tiles, marker popups, radius circle, city/PIN geocoding, location permission flow and responsive map views are connected. External tile/geocoder access is required. |
-| Coordinate-based donor/bank/hospital discovery | Partial (Phase 2) | Mongo `2dsphere` queries use stored GeoJSON locations; donor markers are offset before response. Seeded points are explicitly tagged demo coordinates. Production institution/donor verification still needs completion. |
-| Hospital/blood bank onboarding and verification | Missing | Seeded institutions are marked verified; no verification request workflow/document review. |
-| Blood inventory lifecycle | Partial | Add/list and units update exist; no per-bank access fully enforced in list, expiry cleanup/alerts, component-safe issuance or inventory ledger. |
+## Prioritized implementation plan
 
-## Intelligence and safety
+1. **Phase A — audit baseline:** complete source/config/backup inspection; document verified functionality, gaps, environment references, test prerequisites and risks here. Preserve existing working-tree changes.
+2. **Phase B — secure configuration and baseline checks:** fix deterministic env loading from root/server launch locations; add safe template entries; replace malformed local env lines with non-secret placeholders only after recording variable names and avoiding value output; fail closed for production secrets; tighten CORS after reviewing app clients. Run Node unit tests and client build.
+3. **Phase C — intent routing and tool boundary:** add centralized structured intent router with deterministic fallback, schemas and validation; add one allowlisted action executor/registry that calls existing backend functions and applies identity/role/ownership checks; integrate `/api/chat` without replacing the existing five agents or UI; record actual execution outcomes.
+4. **Phase D — authorization and reliability:** review agent/API ownership paths, idempotency, error redaction, timeout/cancellation and monitoring status; address verified defects incrementally.
+5. **Phase E — integrations and UI verification:** run configured service checks for maps/geocoder, Groq, MongoDB, Python prediction and Tesseract where available; update status labels and docs based only on observed results. Preserve OSM/Leaflet and Groq.
+6. **Phase F — test and final documentation:** run Node tests, client production build, Python tests if dependencies exist, and E2E only after checking/preserving its target database/screenshots. Report exact counts and unavailable external services. Update README and this audit with implemented, partial, configured and unverified items.
+7. **Cleanup:** compare backup contents and verify project output dependencies before any removal. Keep ignored demo state and `.git`. Do not remove node_modules/generated files unless a concrete distribution or build need is verified.
 
-| Requirement | Status | Evidence / gap |
-|---|---|---|
-| LifeBot backed by configurable LLM | Missing | Deterministic FAQ fallback only; no provider integration. |
-| Scikit-learn forecasting service | Missing | Analytics API returns hardcoded synthetic values; no Python service/model. |
-| Shortage analytics/heatmap | Missing | Page correctly shows insufficient data; no region aggregation or interactive heatmap. |
-| Secure uploads and Tesseract OCR | Missing | No upload route, storage/access policy, OCR or human review flow. |
-| QR request verification / donor card | Partial | Donor card is printable UI with decorative QR; no signed QR token or verification route. |
-| Medical safety guardrails | Partial | UI says potential matches and no medical clearance; compatibility code is an internal static table and donor screening is incomplete. |
+## Implementation update — 2026-12-16
 
-## Community, reports and resilience
+The audit was completed before implementation. The following targeted changes were then made without replacing the UI or removing any agents or services:
 
-| Requirement | Status | Evidence / gap |
-|---|---|---|
-| Donation camps and volunteer registration | Partial | Static seeded camps; interest button is client-only, no organization verification/volunteer records. |
-| Analytics from persisted records | Missing | Some charts are hardcoded/synthetic; charts are not database aggregates. |
-| Offline request drafts and multilingual UX | Missing | Neither draft sync nor language switching is implemented. |
-| Responsive accessible design | Partial | Responsive CSS and labels exist; keyboard/screen-reader review and accessibility audit not done. |
-| Setup, seed, API docs | Partial | README and simple seed assertion script exist; no formal API spec or integration test suite. |
+- Added `server/src/agents/intentRouter.js`. Deterministic patterns route common donor, request-status, regional forecast and document tasks. When deterministic routing cannot classify a request and Groq is configured, a JSON-only Groq classification is attempted. Only registered agents and supported tasks are accepted. Invalid or failed classification falls back to LifeBot.
+- Connected authenticated `/api/chat` to donor matching, owner-scoped request status, admin-only forecasts and authorized document extraction. It also passes verified bank, camp, guideline and donor-history context to LifeBot. Donor chat responses omit donor identifiers and exact coordinates. Chat document extraction still requires a document ID; uploads use the existing document workflow.
+- Added `server/src/agents/toolRegistry.js` with allowlisted tool names, JSON Schema argument descriptions and runtime argument validators. The orchestrator validates agent inputs and tool arguments before calling existing backend functions. Existing route and resource authorization remains authoritative.
+- Orchestration records a running entry and updates it with completion, failure or timeout. The admin summary reports execution counts, running state, average duration and recent records. Its configured/unconfigured/fallback status is based on configuration, not external health probes.
+- Regional demand requests filter verified history before calling the existing FastAPI model. Period limits align with the Python endpoint; the Python service also accepts a region filter.
+- Added deterministic server-local dotenv loading. The local `server/.env` was replaced from the safe template after a key-name-only inspection found five malformed non-assignment lines. No values from those lines were printed, copied or reused. Groq credentials remain blank; the sample JWT value is a placeholder. The backend now rejects a default/short JWT secret outside demo mode and uses configured-origin CORS instead of wildcard CORS.
+- Added `CORS_ORIGINS` and `API_RATE_LIMIT_PER_MIN` to `.env.example`. Every `process.env` name referenced under `server/src` is represented in the template. `ESCALATION_*` entries are consumed by `services/escalation.js` and are in use.
+- Tightened document access so a hospital reviewer must have a related request and authorization. Donor search arguments are range-validated. Donation-history context is restricted to the authenticated donor.
+- Preserved all application files, `.git`, active and backup demo state, and existing user changes. The dated backup is a sibling of the active Git project, not part of its Git tree. Its old geo service matches the active implementation; its seed script only verifies demo data already seeded in active `index.js`. It has distinct `server/data/demo-state.json` and `server/.env` files; both remain preserved because the data may be unique and the local file may contain credentials. Neither file's values were printed or reused. No backup or data deletion was performed.
 
-## Priority order
+### Verification results
 
-1. Harden request ownership, institution verification, inventory permissions and server-side eligibility records.
-2. Complete staged emergency escalation and duplicate-safe bank/hospital notifications.
-3. Complete inventory lifecycle and institution verification.
-4. Add LLM and forecasting services with explicit fallback states.
-5. Add secure document/OCR, QR verification, and camp/volunteer workflows.
-6. Add push/email providers, reporting, offline support and deployment guidance.
+- `npm test`: 24 passed, 0 failed.
+- `npm run build`: completed successfully; Vite transformed 2,137 modules.
+- Python forecasting tests: 3 passed, 0 failed in the project-local ignored `.venv`.
+- `node --check server/src/index.js`, `git diff --check`, and source-relative dotenv loading from repository-root and server working directories passed. Git emitted only LF-to-CRLF advisory notices, not whitespace errors.
+- Groq, MongoDB, Nominatim/OSM, email/SMS/FCM, Tesseract and the live prediction endpoint have not been externally exercised. The local Groq key is blank; no live integration success is claimed.
+- E2E was not run. Its runner drops `lifelink_e2e` and removes/recreates `e2e/screenshots`; those targets were not inspected or changed. No database cleanup was performed.
 
-Phase 2 geo APIs and maps are implemented and verified against MongoDB; seeded coordinates remain demo data. Forecasting, OCR, LLM and external notification providers are not considered live until configured and end-to-end tested.
+### Remaining gaps and configuration
+
+- Natural-language chat does not create blood requests, send arbitrary notifications or change availability. Those side effects remain in the existing authenticated UI workflows. A confirmation-token workflow and generic idempotency layer for chat actions remain unimplemented.
+- Tool argument validation exists and registry entries expose JSON Schema descriptions, but there is no general tool-level idempotency system. Trusted backend workflows and authenticated routes remain separate entry paths to existing service functions.
+- Groq classification and LifeBot response behavior require a rotated `GROQ_API_KEY` for live verification. Provider errors fall back safely.
+- Monitoring reflects configuration and execution records, not active health probes. Tesseract, MongoDB, the prediction URL, Groq model availability, OSM tiles and Nominatim still need runtime checks in the deployment environment.
+- MongoDB is required for durable escalations and records across server restarts. The JSON demo fallback is local-only.
+- Before deployment, rotate previously exposed Groq/JWT credentials, set a genuine geocoder contact, configure production allowed origins and MongoDB, and configure any notification, OCR, document-encryption and forecasting services that will be enabled.
+
+No secrets were emitted into terminal output, reports or documentation. The owner must revoke and regenerate formerly exposed Groq and JWT credentials; this code cannot revoke external credentials.
+
+## Phase 2 — end-to-end workflows and integration verification (2026-12-16)
+
+This section supersedes the Phase 1 chat-gap statements above where noted. The Phase 1 audit and its counts remain as historical baseline.
+
+### Implemented and verified
+
+- Chat can collect blood group, city, units and hospital across turns; validate them; present a summary; and create a request only after explicit confirmation. It returns the persisted request ID and status. Cancellation similarly requires confirmation and enforces request ownership/authorized roles. Repeated confirmation is idempotent while the process is running.
+- Conversation drafts expire after 15 minutes and are cleared by chat reset. Draft state and action replay protection are in memory, so they do not survive a restart. A restarted process cannot resume or deduplicate a previously submitted chat action durably.
+- Existing donor matching returns aggregate counts and approximate distances, checks consent/availability, and does not disclose donor identities or exact coordinates. Existing status, authorized document extraction, and admin-only forecasting routes remain routed through the allowlisted orchestrator and validated tools.
+- Monitoring was exercised against persisted action execution records in isolated MongoDB; actual task/status records were returned. Tool authorization, invalid inputs, confirmation, replay, and role rejection were also covered.
+- The isolated API integration check used a temporary source copy, a dedicated `lifelink_codex_phase2_20261216` database (dropped after the run), and test-only data. It verified confirmed create, duplicate-confirm replay, donor aggregate search, confirmed cancel, unauthorized donor rejection, geo options/search, monitoring, reset, and Node-to-FastAPI behavior. FastAPI returned `insufficient_data` for the empty history; no prediction was fabricated.
+- A valid small PNG upload was encrypted through the existing upload path. OCR extraction could not be verified because Tesseract is not installed; no false extraction success was reported.
+- Final Node suite: **31 passed, 0 failed**. Python forecast suite: **3 passed, 0 failed**. Final client production build: **passed**, Vite transformed 2,137 modules. `git diff --check` and `node --check server/src/index.js` passed before final tests; the final Node suite also parsed/exercised the updated code.
+
+### Not live-verified / remaining limits
+
+- No valid newly generated Groq key was available; live Groq classification, response generation, rate-limit behavior, and provider timeout/failure responses were not exercised against the real provider. The key remains backend-only; deterministic/no-key fallback was checked. Do not claim live Groq functionality until a valid rotated key and configured model are tested.
+- Leaflet/React-Leaflet dependencies and geo endpoints were built/exercised, but a real browser map render, OSM tile loading, browser geolocation, and interactive map markers were not tested. Nominatim was not queried because the configured User-Agent is a placeholder; configure a genuine contact and follow its usage policy first.
+- Node-to-FastAPI connectivity and insufficient-history handling were exercised. A successful production-like forecast through the Node route with sufficient historical records was not verified. Python unit tests passed on synthetic test fixtures.
+- Tesseract, SMTP, Twilio, FCM, and external notification delivery were not tested. MongoDB was used only through the isolated temporary integration database, which was dropped afterward. No user's development database was used.
+- The existing E2E runner was deliberately not used because it drops `lifelink_e2e` and removes/recreates screenshots. A browser-based complete user journey was not verified.
+- Durable draft storage/idempotency, cross-process conversation continuity, and arbitrary notification or donor-availability chat actions remain unsupported. Existing UI/API workflows continue to provide those functions.
+
+### Phase 2 changed files
+
+Implementation and verification changes include `server/src/agents/conversationManager.js`, `intentRouter.js`, `emergencyCoordinationAgent.js`, `toolRegistry.js`, `orchestrator.js`, `server/src/index.js`, `client/src/main.jsx`, `server/src/agents/__tests__/conversationManager.test.js`, `intentRouter.test.js`, `agents.test.js`, `orchestrator.test.js`, and `.gitignore`. README and this report document the workflows, verification evidence and limitations. Earlier working-tree changes and existing UI styling were preserved.
+
+The isolated integration-test source copy remains at `server/.phase2-agent-test` and is ignored by Git. Recursive cleanup was rejected by the automatic review policy after the path was verified as a direct child of `server`; no alternate deletion was attempted. It contains only the temporary test source copy, safe placeholder environment file, generated demo test state, script and encrypted tiny test document. The dedicated test database was dropped; no real user files or credentials were added to the copy.
+
+## Phase 3 — persistence, live integrations, and deployment readiness (2026-12-16)
+
+### Completed changes
+
+- Added Mongo-backed per-user `Conversation` documents with a TTL index, expiry enforcement in application code, minimal draft fields, and optimistic revision/CAS updates. Concurrent confirmation claims allow only one worker to transition a draft from `confirm` to `processing`. JSON demo mode retains process-local fallback behavior; durable conversations require MongoDB.
+- Added a durable `ChatAction` ledger with a processing lease and stored result. Request create/cancel actions use the authenticated user plus conversation action ID as idempotency key. Created requests and cancellation records carry internal recovery keys; admin request responses omit those keys. A retry after process restart returns the stored result or recovers the result from the already-persisted request.
+- Added explicit forecast response validation for status, rows and numeric fields, and made the admin API reject invalid period/region inputs with `400`.
+- Extracted Groq requests into a backend-only client with structured-output validation and typed handling for invalid output, provider errors, rate limits and timeouts; failed classification and answer requests fall back safely.
+- Installed Tesseract OCR **5.4.0** on the local Windows development machine and set the ignored local `server/.env` executable path. Added `LIFELINK_PRIVATE_DOCUMENTS_DIR` as an optional configuration so encrypted document tests and deployments can use a separate private volume.
+- Fixed Mongo-backed OCR document IDs before tool validation, and unauthorized document extraction now returns `403`. Provider notifications now report SMTP/FCM acceptance as `accepted`, not confirmed delivery, and provider response bodies are not copied into errors.
+- Added a stable hash key and Mongo unique index for notification events, so identical events are not dispatched again after restarts. Removed automatic provider POST retries when the outcome is ambiguous.
+
+### Security pass
+
+- Conversation lookup is derived from the verified JWT subject; callers cannot supply another conversation owner. Request create/cancel tools re-check role and ownership, and the Mongo action key includes the authenticated user. Stored action results contain only action type, request ID and status; drafts are limited to request inputs and expire.
+- Donor search returns potential contacts with approximate distances and no donor IDs or exact coordinates. Document upload retains size/type validation and AES-GCM encryption; extraction is owner/authorized-reviewer scoped and remains pending human review.
+- Groq credentials are read server-side from the ignored local environment and were absent from frontend source/bundles. Chat retains a per-user 12 requests/minute limit; the API has its configured global limit. Production startup requires a strong JWT secret, and production CORS uses configured origins when `DEMO_MODE=false`.
+- Local posture is still demo mode with empty production `CORS_ORIGINS` and no persistent document-encryption key. This is a development verification pass, not a production security certification.
+
+### Verified results and test scope
+
+- Isolated Mongo tests exercised draft continuation through a second manager instance, user isolation, expiry, CAS confirmation under concurrent calls, and completed-result replay. A separate authenticated API run created and cancelled a request, restarted the Node process, replayed both actions, confirmed one persisted request and one cancellation timeline entry, and confirmed simultaneous confirmations created only one request. Dedicated test databases were used; no development database was modified.
+- **Groq live provider:** with the locally configured key and model `openai/gpt-oss-120b`, real provider responses were received for LifeBot answers and multi-turn follow-up; structured classification also routed a natural-language request-status question to the emergency agent. The key was not printed or exposed to the frontend. Mocked tests covered JSON-mode model selection, malformed/unsupported output, HTTP 429, HTTP 503, timeout, and missing-key behavior. The provider itself was not deliberately driven into a real 429 or timeout.
+- **Map browser check:** Leaflet rendered in the local browser; all **9/9** visible OpenStreetMap tile images loaded and attribution was present. Donor mode showed 5 potential contacts plus the center marker; group and 10 km filters narrowed results and displayed approximate distances. Institution mode displayed hospital/bank results plus the center, radius circle and map markers. A city lookup for Bengaluru worked through the local demo center. Clicking “Use my location” showed the browser's “Current location is unavailable” fallback; a permission-denied-specific response was not observed. PIN lookup and Nominatim were not exercised because the configured Nominatim User-Agent is still the template placeholder; no query was sent to the public service.
+- **Prediction:** the full Node→FastAPI path generated one O+ forecast (estimated 11 units) from seven months of explicitly synthetic test history. A region with no history returned `insufficient_data` and zero rows. Python rejected an invalid period with `400`; Node rejected invalid period with `400`, denied a patient with `403`, and returned `503` while FastAPI was stopped. Forecast inventory/shortage remained unassessed. This was seeded synthetic history, not production historical data.
+- **OCR:** uploaded a generated test PNG, validated bytes/type, encrypted it, decrypted it for Tesseract, extracted fields, detected blood-group and units mismatches, and kept the extraction pending human review. An admin review changed it to `REVIEWED`; a different user's access was denied with `403`; the temporary decrypted image was removed. The encryption key used was an ephemeral test-process value; the ignored local environment still has no persistent document encryption key.
+- **Notifications:** SMTP, Twilio and FCM are not configured. Tests confirmed each channel reports `unconfigured`; no real email, SMS or push message was sent. Identical event keys are unique in Mongo and provider POSTs are not blindly retried. Provider `accepted` means the provider accepted the submission, not that a device or recipient received it. No live external delivery or delivery-callback behavior was tested.
+- Final Node suite: **38 passed, 0 failed**. Python suite: **3 passed, 0 failed**. Production client build passed (2,137 modules). `node --check server/src/index.js`, `node --check server/src/services/notification.js`, and `git diff --check` passed; Git only printed LF-to-CRLF advisories. An isolated MongoDB verification confirmed one CAS confirmation claim, unique notification deduplication, and unique action identifiers; its database was dropped afterward.
+
+### Remaining external checks and deployment blockers
+
+- Set `DEMO_MODE=false`, a unique JWT secret of at least 32 characters, a production MongoDB URI, and explicit frontend `CORS_ORIGINS`; the current local app remains a demo configuration. The deployed app needs backups, monitoring and a MongoDB topology appropriate for persistent production writes.
+- Configure and securely back up a stable 32-byte `DOCUMENT_ENCRYPTION_KEY` before using documents. Losing it makes encrypted files unreadable. Install Tesseract in the deployment image and point `TESSERACT_PATH` at its executable. Keep `LIFELINK_PRIVATE_DOCUMENTS_DIR` on private storage with access controls and backups.
+- Configure an identifying Nominatim User-Agent/contact or a compliant geocoder before city/PIN lookups that need the public service. The placeholder prevented live Nominatim/PIN verification. Public tile success in this browser does not guarantee deployment tile availability or authorize bulk use.
+- SMTP/Twilio/FCM credentials and registered devices are absent. Configure test recipients/sandbox providers and verify provider acceptance plus delivery callbacks before relying on external notifications. Identical application events are deduplicated and ambiguous sends are not retried. This is at-most-once application dispatch, not exactly-once delivery; a crash after recording an event but before sending may leave that external channel unsent and needs operator review.
+- The local geolocation check reached the browser fallback but did not demonstrate a permission-denied result. Run a browser permission-denial case in the deployment browser. No screenshots or persistent browser tabs were retained.
+- Groq live connectivity/model/JSON behavior was verified for successful real responses. Provider rate limiting, timeouts and malformed content were simulated with a mocked fetch, not induced at Groq. No test established a production SLA or provider availability.
+- Forecast success used synthetic data. Validate model quality and thresholds against reviewed historical records before operational use. Human review remains mandatory for all OCR output.
+
+### Phase 3 file changes
+
+Added `server/src/agents/mongoConversationRepository.js`, `groqClient.js` and tests `groqClient.test.js`, `forecastResponse.js`, `forecastResponse.test.js`, and `server/src/services/notification.test.js`. Updated conversation-manager tests, `server/src/agents/conversationManager.js`, `emergencyCoordinationAgent.js`, `server/src/index.js`, `server/src/models.js`, `server/src/services/notification.js`, `.env.example`, README, and this audit. The ignored local `server/.env` Tesseract path was updated without printing or changing other secret values. Active project source was preserved; only disposable Phase 3 test databases were dropped. Cleanup of the previously verified `server/.phase2-agent-test` mirror was attempted and blocked by automatic review policy; it remains Git-ignored.
+
+## Phase 4 — final production readiness audit (2026-12-16)
+
+### Architecture and five-agent verification
+
+- The API authenticates with JWT, applies route role checks, routes supported chat intents through deterministic rules and (when required) Groq structured classification, validates the agent/task pair, then calls the central orchestrator. The orchestrator builds each agent's tool surface from its allowlist, validates tool arguments and inputs, bounds execution time, validates output shape, and records running/final status, duration and bounded summaries. Admin-only execution history is backed by MongoDB when configured. The runtime never lets Groq select arbitrary tools or decide medical or emergency policy.
+- **Smart Donor Matching:** connected to the existing geospatial matcher and ABO/Rh preliminary screen. The verified request workflow and tests exercise matching; private account IDs are now HMAC-pseudonymized in map results and omitted from the legacy donor-list response. The internal matcher retains donor IDs for authorized notification delivery.
+- **Emergency Coordination:** connected to request authorization, persistent staged escalation and notification workflows. Phase 4 used a fresh random MongoDB test database to verify draft confirmation, concurrent confirmations, create replay and cancellation replay across API restarts, one request record, and admin-only execution history. That database was dropped.
+- **Blood Demand Prediction:** connected Node agent → FastAPI → scikit-learn, with verified historical request loading and validated prediction persistence. The Phase 3 integration produced a forecast from explicitly synthetic seven-month history and returned `insufficient_data` for an empty region; current Python tests passed. Production model quality remains unvalidated.
+- **LifeBot:** connected to allowlisted user-scoped directory/camp/guideline/request/donation context and Groq completion. In Phase 4 a real Groq response and structured classification succeeded using the configured model with the production code's token budgets (300 for classification, 800 for answers). The key was never displayed. A low-budget 150-token probe returned empty model content and was safely treated as an invalid provider response; it did not match the configured workflow budgets. Mock tests cover malformed output, provider errors, rate limits, timeout and no-key fallback.
+- **Document Intelligence and Verification:** connected to authorized document lookup, AES-GCM decryption, local Tesseract, mismatch reporting and human review. Phase 3 exercised the complete OCR path with a generated synthetic image. Phase 4 additionally encrypted extracted field payloads before Mongo or demo JSON persistence and decrypts them only for the authorized pending-review endpoint. Helper tests and a fresh isolated Mongo/Tesseract upload→extract→persist→authorized-decrypt test passed; the stored record contained ciphertext, not OCR fields, and a patient reviewer request received 403. OCR never establishes authenticity.
+
+### Mapping and external services
+
+- Focused browser checks used a fresh isolated API/database and did not contact public geocoding or tile services. They verified the permission-denied UI via an injected browser geolocation error, seeded demo city search, institution markers, donor results, blood-group/radius filtering and visible OSM attribution. Tile URLs were intercepted for this focused run. The earlier Phase 3 browser check loaded 9/9 live OSM tiles and verified attribution.
+- Per the user's direction, no live Nominatim request was made. City lookup in the browser test used the seeded demo center, so neither live city geocoding nor a PIN-code query is verified. The configured Nominatim User-Agent remains a template and lacks a real contact. Supply a project email/contact URL before public Nominatim use; retain the one-request-per-second throttle and cache, and use a compliant production geocoder for scale.
+- Live Groq completed successfully as described above. Node→FastAPI forecasting and Tesseract OCR remain live-verified by Phase 3 synthetic tests. OSM tile serving was live-verified in Phase 3. SMTP, Twilio and FCM have no configured credentials; no real notification was sent. Provider `accepted` is not a delivery receipt; setup steps are in README.
+
+### Security and environment audit
+
+- Added production startup validation. With `DEMO_MODE=false`, startup now requires a non-placeholder 32+ character JWT secret, exact HTTPS `CORS_ORIGINS`, a non-loopback MongoDB URI with credentials (or explicit external auth), and TLS (`mongodb+srv` or `tls=true`/`ssl=true`). Unit checks cover accepted and rejected configurations. No credential values were printed.
+- Local `server/.env` remains Git-ignored and was audited by variable name/configuration status only. Local posture is **demo only**: the JWT value is the demo placeholder, `MONGODB_URI` points to loopback without auth/TLS, CORS origins are empty, and `DOCUMENT_ENCRYPTION_KEY` is empty. Groq is configured locally; no SMTP, Twilio, or FCM credentials are configured. Production startup is expected to fail until production environment values are supplied. Use a deployment secret manager, not this demo `.env`, for production secrets.
+- API limits are process-local: global 600 requests/minute default, login 50 attempts per 15 minutes, and chat 12 per user per minute. Configure a shared rate-limit store before horizontal scaling. Configure trusted HTTPS termination, Mongo network ACLs, least-privilege DB credentials, backups, secret rotation, deployment monitoring and log retention. These infrastructure controls are not proven by local tests.
+- Donor map/list responses no longer expose raw donor IDs. Donor map IDs are stable HMAC pseudonyms keyed by the JWT secret; approximate coordinates and donor consent/availability filters remain. Admin data routes stay role-protected; request/document access remains owner/authorized hospital/admin scoped. Document field encryption now depends on retaining the same encryption key; losing it makes stored files and extracted fields unreadable. Existing legacy plaintext extraction records, if any, need an operator-reviewed migration before production; this workspace did not connect to or migrate a development database.
+- JWTs last 12 hours and are not individually revoked on logout; account suspension is checked against current account state. CORS is not an authentication boundary. A security certification or production penetration test has not been performed.
+
+### Phase 4 verification results
+
+- `npm test`: **43 passed, 0 failed** (includes three production-config tests and two document-field encryption tests).
+- `python -m unittest discover -v`: **3 passed, 0 failed**.
+- `npm run build`: passed; Vite transformed 2,137 modules.
+- `node --check` on the API, production config and document crypto modules: passed. `git diff --check`: passed; only CRLF advisory notices were emitted.
+- Isolated Mongo API restart/replay tests passed for concurrent confirmation, one-record creation, persisted create/cancel replay and admin execution authorization. The database was dropped. A separate isolated API privacy check confirmed no raw donor IDs in list/map responses; that database was dropped.
+- Browser checks passed for injected geolocation permission denial, demo city search, institution markers, donor group/radius filtering and OSM attribution. This browser run intercepted tile URLs; live tile evidence is from Phase 3. PIN/Nominatim is unverified by explicit user choice.
+- The full `npm run test:e2e` runner was not run: inspection found **40 existing user/verification screenshots** in `e2e/screenshots`, which that runner recursively removes and recreates; it also uses a fixed `lifelink_e2e` database. Those screenshots were preserved. Phase 4 API/browser tests used unique random database names and dropped only those databases.
+- One preliminary browser permission test failed to observe denial because its DevTools permission setup did not take effect. The corrected browser test injected the standard `PERMISSION_DENIED` geolocation error and verified the UI response. No current-OS browser privacy setting was changed.
+
+### Request matching workflow follow-up
+
+- Reproduced the donor-feed break in the matching path: public donor map IDs are HMAC pseudonyms, and the internal `findNearbyDonors` tool had reused those IDs when persisting matches. Request ownership/feed lookup and notification routing use the real authenticated account ID, so the pseudonyms could never match the donor's account.
+- Updated the trusted matching tool to restore each donor's internal ID after the public geo projection; `/api/geo/search` continues to return pseudonymous donor IDs. No raw donor ID is added to the public geo response.
+- Confirmed the user's referenced request `LL-2026-8706` is still pending verification and the donor account `daivik` has no stored coordinates. No production/business record was changed. Its feed requires both authorized verification and an eligible donor location with explicit consent.
+- The browser E2E workflow passed request creation, requester self-verification rejection, admin verification, two donor matches with real internal IDs, repeat-verification deduplication, donor response, hospital fulfillment, cross-hospital verification rejection, and the remaining demo screens through the LifeBot check. The final run exited nonzero only at the optional LifeBot screenshot artifact timeout; a stale forecast-page wording assertion was updated to match the current page. `npm test` passed **43/43** and `npm run build` passed after the fix.
+- The E2E runner previously deleted and recreated the ignored `e2e/screenshots` folder. The pre-run audit recorded 40 existing screenshots; that run removed those files and produced 42 new browser captures. This loss was unintended. The runner now writes each run to a unique timestamped subfolder and does not remove existing screenshots; the new captures remain in the workspace. No reliable backup of the deleted screenshots was found in this checkout.
+
+## Agent output presentation follow-up (2026-12-16)
+
+- Traced all five runtime outputs through the agent, orchestrator record callback, Mongo model, API and current React screen. Matching results are stored on the request while execution history stores only a bounded, donor-identity-free summary. Emergency status, stage/timeline, match response states and approximate distances come from persisted request state. Forecast outputs are persisted in `PredictionRecord` and exposed through an admin-only read endpoint. LifeBot replies are returned to the current user's chat; raw prompt/reply text is not copied into agent history. OCR fields remain encrypted at rest and are decrypted only by the authorized document-review endpoint.
+- Updated patient/hospital/admin request coordination rows to show eligible match counts, response totals and nearest approximate distance without donor identities. Admin Emergency monitoring now exposes sanitized match status/distance/stage, escalation history and response counts. Document Review retains recent reviewed/rejected rows as well as pending rows, restricts hospital results to requests that hospital may verify, strips storage keys/checksums, and shows extracted fields, issues and final review time. Re-extraction is rejected after review, and persistence failures cannot be recorded as successful extraction.
+- Admin Agent monitoring now renders timestamp, agent, task, status, duration, safe output summary and error. Summary metadata omits raw LifeBot text, LifeBot user IDs, OCR field values and donor IDs. Failed/timed-out executions show an error and empty success summary; timed-out latest executions are reflected as failed in agent status. The counts/chart are based on the latest 1,000 stored executions overall; the date selector filters the detailed table.
+- Added `GET /api/admin/predictions` so admins can reload successful saved forecasts after refresh. Forecast execution remains admin-only; records and execution history are persisted to MongoDB when connected. The fallback demo store persists prediction rows along with other demo state.
+- Demonstration used a random disposable MongoDB database and labelled synthetic monthly historical rows only to exercise the forecast path; no forecast is claimed to represent production demand. A real FastAPI/scikit-learn response, a real Groq response using the configured local key, synthetic-image Tesseract extraction, two eligible seeded donor matches and one emergency-coordination execution were displayed in the existing UI. The key was not printed; external notification provider credentials were blanked for this demo, and no email/SMS/push notifications were sent. Temporary encryption key and document files were removed; the database was dropped.
+- Browser demonstration passed **22/22** assertions. All five agents had actual successful records in the isolated Mongo execution feed. A deliberate second extraction after human review produced a failed execution; monitoring showed the error and no success summary. The non-admin execution-history request returned `403`. Screenshots are retained in the unique `e2e/screenshots/agent-output-1797427237505-ce9a8a/` folder.
+- Re-run with `node e2e/agent-output-demo.run.mjs`; prerequisites and fixture boundaries are documented in README. Node suite passed **45/45** and the frontend production build passed with 2,137 modules at the last code verification. Python forecasting service code was not changed in this follow-up.
+
+### Cleanup and remaining deployment blockers
+
+- Re-inspected `server/.phase2-agent-test`: it has 31 files (24 source/test mirror files, one smoke script, one ignored `.env`, and five synthetic/encrypted OCR test assets). All 24 mirrored source paths exist in active source (14 byte-identical, 10 modified copies); there are no temp-only source files. It is Git-ignored and contains no unique project source. The previous automatic review already blocked recursive removal; this phase left it untouched. After confirming the path in Explorer/PowerShell and preserving any needed test assets, manual cleanup from the repository root is: `Remove-Item -LiteralPath (Join-Path (Get-Location) 'server/.phase2-agent-test') -Recurse`. Do not run it against any other path.
+- Before deployment: configure production JWT, authenticated TLS MongoDB, HTTPS frontend CORS origins, stable backed-up document key, real geocoder contact/provider, and whichever notification providers will be enabled. Reconcile any legacy plaintext OCR extraction records. Validate forecast quality on reviewed real history, use a shared rate limiter for multiple replicas, and verify notification delivery callbacks/operations with sandbox recipients.
+- The project has comprehensive local/demo and isolated integration evidence, but **is not production-ready**: critical production configuration and external notification/geocoder/delivery checks remain outstanding, and the full existing browser suite was preserved rather than run because of its screenshot deletion behavior.
+
+### Phase 4 files changed or added
+
+- Updated `README.md`, `.env.example`, `server/src/index.js`, and `server/src/models.js`.
+- Added `server/src/config/productionConfig.js` and `productionConfig.test.js` for production startup checks.
+- Added `server/src/services/documentCrypto.js` and `documentCrypto.test.js` for authenticated encryption of extracted OCR fields.
+- Earlier Phase 1–3 working-tree changes and user-created source files were preserved; no Git history, screenshot files, local environment values or development database were removed or rewritten.
+
+## Local end-to-end follow-up (2026-12-16)
+
+- Read-only workflow audit of the active local MongoDB confirmed that the referenced request is verified, has status `Donors notified`, and contains two persisted donor matches. The donor account remains available and opted in, but has no consented coordinates and is not one of those matches. The matching workflow requires an eligible location for its distance/radius search; city text alone is not used to infer a donor's location. This explains the empty donor request feed. No request or donor record was modified during this investigation.
+- The browser donor profile showed that location consent is a user-controlled field. To make this donor eligible, the account owner must enter an approximate public-place location and explicitly consent in the profile. Do not infer or populate coordinates from the city. Once saved, an authorized retry/re-match may be needed for this already verified request, subject to existing deduplication and escalation behavior.
+- The local prediction backend was unavailable: Node and the frontend were listening, but FastAPI was not listening on port 8000 and the prediction route returned 503. Python tests passed, but a live Node-to-FastAPI forecast was not verified in this run. An attempt to start the local service through the command runner was blocked by automatic execution policy; no alternate process-launch mechanism was used. To start it manually, open PowerShell and run `Set-Location 'C:\Users\Pallavi\Downloads\lifelinkai\lifelink-main\lifelink-main\server\ai_service'; .\.venv\Scripts\Activate.ps1; python -m uvicorn main:app --host 127.0.0.1 --port 8000`, then check `http://127.0.0.1:8000/health` and retry an admin forecast using sufficient historical observations.
+- Verification after the current fixes: `npm test` **45 passed**; Python `unittest test_main.py` **3 passed**; frontend production build passed (2,137 modules); full browser E2E passed **41/41** against the dedicated isolated `lifelink_e2e` database, which was empty before the run. The latest E2E captures are preserved in `e2e/screenshots/run-2026-12-16T13-50-54-928Z/`. No real notification providers were configured, so no email/SMS/push was sent. E2E recorded a successful Groq response; its key was not displayed.
+- External provider verification remains limited: public Nominatim was skipped by user choice; SMTP, SMS and Firebase push credentials are not configured. Live map permission-denial and OSM behavior are covered by the earlier Phase 4 audit rather than this follow-up.
+- Remaining blocker for a real forecast demonstration is starting/configuring the separate FastAPI service and supplying enough historical data. Daivik's feed requires the donor to explicitly add consented approximate coordinates before the agent can include that account.
+
+## Donor location change rematch follow-up (2026-12-16)
+
+- Root cause: the previously verified request had completed its 50 km donor search before the donor's consented location was stored. The donor profile PATCH persisted location but did not invoke matching; the next scheduled escalation was the only later search.
+- Added an authenticated donor profile-save hook for valid, explicitly consented location updates. It re-runs the Smart Donor Matching Agent against open verified requests at the current configured escalation radius. The matching agent still applies existing blood group, availability, notification opt-in, location consent, geospatial radius and 90-day donation cooldown filters. It uses the internal donor account ID from the authorized matching tool, not the public map pseudonym.
+- New match persistence uses a conditional MongoDB atomic update checking request is verified/open and the donor ID is absent from both matches and the notified-ID set. Only the process that wins this claim creates the match and notification; existing notification deduplication also has a unique MongoDB index. Closed requests, requests past their required time, and requests whose escalation has stopped are skipped. Profile saves report the real result through the backend response; failures are captured without inventing a match.
+- Read-only record audit confirmed the donor has a valid point with `location.source=consented`, O+ blood group, active status, availability enabled, notification opt-in enabled and no recorded last donation. The request is verified and open. The Smart Donor Matching Agent returned three eligible candidates; the donor's candidate is within the current radius (rounded distance 0 km in the stored match). The request now has exactly one match for this donor, status `Notified`, and exactly one emergency in-app notification for this request. SMTP, Twilio and FCM are unconfigured, so no external notification was sent.
+- Browser verification in the donor's active InPrivate session showed the request in **Emergency requests** with its verified status and accept/decline controls. Admin **Agent monitoring** showed a successful `match-donors` execution referencing this request, with a real summary of three potential candidates and nearest approximate distance 0 km. Subsequent request coordination progressed through the scheduled institution-alert stage; the donor match remains `Notified`.
+- Added service tests for eligibility gates, current radius selection, failed execution handling, and concurrent/repeated atomic claims. `npm --prefix server test` passed **49/49**, and `node --check server/src/index.js` passed. The live database check was read-only; matching and notification effects came only from the donor's consented profile save through the UI. No request was created and no request/donor eligibility was bypassed.

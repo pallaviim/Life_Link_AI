@@ -23,6 +23,7 @@ const P=await session('patient@lifelink.demo');
 await nav(P.page,'Create request');await P.page.fill('input[name=patientName]','E2E Patient');await P.page.selectOption('select[name=bloodGroup]','O+');await P.page.fill('input[name=units]','2');await P.page.fill('input[name=hospital]','City Care Hospital');await P.page.fill('[name=city]','Bengaluru');await P.page.selectOption('select[name=urgency]','Critical');await P.page.click('form button:not([type=button])');
 check('patient creates request',(await toast(P.page)).includes('Request created'));
 const req=(await api(P.page,'/requests')).body.find(r=>r.canManage&&r.status==='Pending verification'&&r.patientName==='E2E Patient');check('request saved as pending',Boolean(req),req?.id);
+if(req){const v=await api(P.page,`/requests/${req.id}/verify`,{method:'POST'});check('requester cannot verify own request',v.status===403,`HTTP ${v.status}`)}
 const demoOther=(await api(P.page,'/requests')).body.find(r=>!r.canManage);
 if(demoOther){const r=await api(P.page,`/requests/${demoOther.id}/status`,{method:'POST',body:JSON.stringify({status:'Cancelled'})});check("patient cannot cancel someone else's request",r.status===403,`HTTP ${r.status}`)}
 await nav(P.page,'Overview');
@@ -33,6 +34,8 @@ const row=A.page.locator('.verify-row',{hasText:req.id});check('Verification cen
 await row.locator('button',{hasText:'Verify'}).click();const vt=await toast(A.page);check('admin verifies request',vt.includes('verified'),vt);
 await A.page.waitForTimeout(1500);check('request leaves the pending list',await A.page.locator('.verify-row',{hasText:req.id}).count()===0);
 const full=(await api(A.page,'/requests')).body.find(r=>r.id===req.id);const donorId=full.matches?.[0]?.donorId;check('donors notified',full.matches?.length>0,`${full.matches?.length} donors (${full.matches?.map(m=>m.donorId)})`);
+check('matches retain internal donor IDs for ownership checks',full.matches?.every(m=>/^d\d+$/.test(m.donorId)),JSON.stringify(full.matches?.map(m=>m.donorId)));
+const beforeDuplicate=full.matches?.length;await api(A.page,`/requests/${req.id}/verify`,{method:'POST'});const afterDuplicate=(await api(A.page,'/requests')).body.find(r=>r.id===req.id);check('repeated verification does not duplicate matches',afterDuplicate.matches?.length===beforeDuplicate,`${beforeDuplicate} -> ${afterDuplicate.matches?.length}`);
 
 // live update on the patient's open page (no reload)
 await P.page.waitForTimeout(2500);check('patient gets live notification without reload (unread dot)',Boolean(await P.page.$('.nav-unread')));
@@ -72,14 +75,14 @@ await nav(A.page,'Audit logs');check('Audit logs show activity',(await A.page.lo
 await nav(A.page,'Inventory monitoring');check('Inventory monitoring shows all banks',(await text(A.page)).includes('Inventory monitoring'));
 await nav(A.page,'Shortage heatmap');check('Shortage heatmap renders grid',(await A.page.locator('.heat-cell').count())>=8,`${await A.page.locator('.heat-cell').count()} cells`);
 await nav(A.page,'Reports');const [dl]=await Promise.all([A.page.waitForEvent('download',{timeout:5000}).catch(()=>null),A.page.click('button:has-text("Download requests CSV")')]);check('Reports CSV download',Boolean(dl),dl?.suggestedFilename());
-await nav(A.page,'AI predictions');check('Analytics uses recorded data',(await text(A.page)).includes('recorded requests'));
+await nav(A.page,'AI predictions');check('forecast page states it uses recorded data',(await text(A.page)).includes('Recorded data only'));
 await nav(A.page,'Campaigns');await A.page.click('button:has-text("Add camp")');await A.page.fill('input[name=name]','E2E Camp');await A.page.fill('input[name=date]','2027-01-20');await A.page.click('button:has-text("Publish camp")');check('admin publishes camp',(await toast(A.page)).includes('published'));
 await nav(P.page,'Overview');const pc=await session('donor2@lifelink.demo');const camps=(await api(pc.page,'/camps')).body;const c1=camps.find(c=>c.name==='E2E Camp');const reg=await api(pc.page,`/camps/${c1.id}/register`,{method:'POST'});check('user registers for camp',reg.body?.registered===true&&reg.body.spotsLeft===c1.spotsLeft-1);await pc.ctx.close();
 
 // --- 10. LifeBot via Groq
 await nav(P.page,'LifeBot');await P.page.fill('input[placeholder^="Ask"]','How often can I donate whole blood in India?');await P.page.click('button[aria-label=Send]');await P.page.waitForSelector('.typing',{timeout:3000}).catch(()=>{});await P.page.waitForSelector('.typing',{state:'detached',timeout:30000}).catch(()=>{});await P.page.waitForTimeout(500);
 const head=await P.page.innerText('.chat-head');const answer=(await P.page.$$eval('.chat-message.bot span',e=>e.map(x=>x.innerText))).pop();check('LifeBot answers with AI (Groq)',head.includes('AI assistant'),head.replace(/\s+/g,' '));console.log('      LifeBot said: '+answer?.replace(/\s+/g,' ').slice(0,300));
-await P.page.screenshot({path:SHOTS+'/lifebot-ai.png'});
+await P.page.screenshot({path:SHOTS+'/lifebot-ai.png',timeout:8000}).catch(()=>console.log('SKIP  LifeBot screenshot artifact timed out'));
 
 for(const s of [P,A,D,H,B])await s.ctx.close();await browser.close();
 console.log(`\n${pass} passed, ${fail} failed`);process.exitCode=fail?1:0;

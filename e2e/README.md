@@ -10,7 +10,7 @@ project root (for `playwright-core`).
 
 The runner starts its own API on port 4100 with the `lifelink_e2e` database and a Vite server on port 5301,
 then stops them and drops that database. Your normal dev servers and the `lifelink` database are not touched.
-Screenshots are written to `e2e/screenshots/` (git-ignored).
+Screenshots are written to a unique `e2e/screenshots/run-<timestamp>/` folder (git-ignored). The runner does not remove prior screenshots.
 
 The LifeBot check expects `GROQ_API_KEY` in `server/.env`; without it LifeBot answers in fallback mode and that
 one check fails.
